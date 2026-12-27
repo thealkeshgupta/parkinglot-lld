@@ -222,6 +222,7 @@ classDiagram
 ```
 
 ### Key Design Decisions
+* **Shared Audit Base (`BaseEntity`):** All domain entities extend a `BaseEntity` class (`id`, `createdAt`, `updatedAt`) to avoid repeating primary key and audit metadata across models (omitted from the diagrams above for readability).
 * **Composition (`1` to `1..*`):** `Floor` lifecycle is bound to `ParkingLot`, and `ParkingSpot` lifecycle is bound to `Floor`. Removing a lot or floor removes its child entities.
 * **Gate & Operator Tracking:** Each `Gate` holds a single current `operator` (`User`) with `shiftStart` and `shiftEnd` timestamps (`LocalDateTime`) for auditability.
 * **Immutable Entry Snapshot (`Token`):** Capturing `assignedVehicle`, `assignedSlot`, `floor`, `operator`, and `entryGate` on the `Token` simplifies exit lookup and billing.
