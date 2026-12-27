@@ -24,12 +24,10 @@ I break down the problem into concrete functional requirements and validate edge
 2. **Strict Spot-to-Vehicle Mapping:** Every parking spot supports exactly one vehicle type (e.g., two-wheelers, three-wheelers, and four-wheelers map to their respective spots).
 3. **Dedicated Entry & Exit Gates:** Multiple entry and exit gates, each staffed by an operator (`Operator`) with tracked shift timings, with strict enforcement so vehicles cannot exit through an entry gate or vice versa.
 4. **Pluggable Spot Allocation:** The system must support switching spot allocation algorithms dynamically (e.g., nearest available spot on regular days vs. least-occupied floor on peak days).
-5. **Configurable Pricing Models:** Fee calculation must support multiple strategies (hourly, flat-rate, or peak/surge pricing) without modifying core billing logic.
+5. **Configurable Pricing Models:** Fee calculation supports multiple strategies (hourly vehicle-type pricing and fixed vehicle-type pricing) without modifying core billing logic.
 6. **Entry Token Issuance:** Entering a gate generates a `Token` containing entry timestamp, assigned vehicle, assigned spot/floor, operator, and entry gate.
-7. **Exit Billing & Deallocation:** Exiting generates a `Bill` linked to the `Token`, exit time, exit gate, calculated amount, and a list of associated payments.
-8. **Multi-Mode Payments:** Supports split/multiple payments per bill (Cash, UPI, Online) via external third-party payment gateways.
-
-> **Current implementation scope:** End-to-end entry token issuance is implemented; exit, billing, and payment flows are designed below and queued for implementation.
+7. **Exit Billing & Spot Release:** Exiting through an exit gate generates a `Bill` linked to the `Token`, exit time, exit gate, operator, calculated amount, and bill status. The assigned parking spot is released when the bill is generated.
+8. **Single Bill Per Token:** The system prevents duplicate billing for the same parking token.
 
 ---
 
@@ -88,27 +86,23 @@ classDiagram
         +assignSpot(List~ParkingSpot~ spots, VehicleType type) Optional~ParkingSpot~
     }
 
-    class LeastOccupiedFloorStrategy {
-        +assignSpot(List~ParkingSpot~ spots, VehicleType type) Optional~ParkingSpot~
-    }
 
     class FeeCalculationStrategy {
         <<interface>>
-        +calculateFee(Token token) double
+        +calculateFee(Token token, Date exitTime) double
     }
 
-    class HourlyRateStrategy {
-        +calculateFee(Token token) double
+    class HourlyVehicleTypeFeeStrategy {
+        +calculateFee(Token token, Date exitTime) double
     }
 
-    class FlatRateStrategy {
-        +calculateFee(Token token) double
+    class FixedVehicleTypeFeeStrategy {
+        +calculateFee(Token token, Date exitTime) double
     }
 
     SpotAssignmentStrategy <|.. NearestSpotStrategy
-    SpotAssignmentStrategy <|.. LeastOccupiedFloorStrategy
-    FeeCalculationStrategy <|.. HourlyRateStrategy
-    FeeCalculationStrategy <|.. FlatRateStrategy
+    FeeCalculationStrategy <|.. HourlyVehicleTypeFeeStrategy
+    FeeCalculationStrategy <|.. FixedVehicleTypeFeeStrategy
 
     ParkingLot --> SpotAssignmentStrategy
     ParkingLot --> FeeCalculationStrategy
@@ -120,7 +114,7 @@ classDiagram
 
 > **Enums used:** `ParkingLotStatus` (`OPEN`, `CLOSED`, `UNDER_MAINTENANCE`), `FloorStatus` (`OPEN`, `CLOSED`, `UNDER_MAINTENANCE`), `ParkingSpotStatus` (`EMPTY`, `OCCUPIED`, `UNDER_MAINTENANCE`), `GateType` (`ENTRY`, `EXIT`), `GateStatus` (`OPEN`, `CLOSED`, `UNDER_MAINTENANCE`), `VehicleType` (`TWO_WHEELER`, `THREE_WHEELER`, `FOUR_WHEELER`), `BillStatus` (`GENERATED`, `PAID`), `PaymentStatus` (`SUCCESS`, `FAILED`, `PENDING`), `PaymentMode` (`CASH`, `UPI`, `ONLINE`).
 
-> **Implementation status:** `NearestSpotStrategy` is implemented against `List<ParkingSpot>` from `ParkingSpotRepository`; `LeastOccupiedFloorStrategy`, `FeeCalculationStrategy.calculateFee`, `HourlyRateStrategy`, `FlatRateStrategy`, and a `ParkingLot.name` field are planned extensions.
+> **Implementation notes:** `NearestSpotStrategy` selects the first empty spot on an open floor for the requested vehicle type. `HourlyVehicleTypeFeeStrategy` and `FixedVehicleTypeFeeStrategy` calculate exit fees based on the token and exit time.
 
 ### 2. Entry, Exit & Billing Flow
 
@@ -154,13 +148,11 @@ classDiagram
     }
 
     class Payment {
-        -String paymentId
+        -PaymentMode paymentMode
         -PaymentStatus paymentStatus
         -String referenceNumber
         -Date time
         -double amount
-        -PaymentMode paymentMode
-        -String paidBy
     }
 
     class BillStatus {
@@ -192,7 +184,7 @@ classDiagram
     Payment --> PaymentMode
 ```
 
-> **Implementation status:** `Vehicle` and `Token` are implemented for entry; `Bill` and `Payment` fields such as `billNumber`, `paymentId`, and `paidBy` are target fields for the upcoming billing implementation.
+> **Implementation notes:** `Token` captures the entry snapshot (vehicle, assigned spot, floor, entry gate, operator). `Bill` captures the exit snapshot (token, exit time, exit gate, operator, amount, status, payments).
 
 ### 3. Bidirectional Association: `Floor` and `ParkingSpot`
 
@@ -217,31 +209,12 @@ flowchart LR
 
 * **Query:** *"Which floor is spot X on?"*
   * **Without `spot.floor`:** Scan every floor's spot list — up to **2,000 checks** (e.g., 10 floors × 200 spots).
-  * **With `spot.floor`:** Direct lookup in **1 step** (`O(1)`), kept in sync when a spot is attached to its `Floor` (currently `Floor.setParkingSpots()`, with a dedicated `Floor.addSpot()` helper planned).
+  * **With `spot.floor`:** Direct lookup in **1 step** (`O(1)`). The spot keeps a back-reference to its floor, and the floor holds its spot list.
 * **Rule of thumb:** `Floor -> spots` is always needed. Keep `Spot -> floor` whenever reverse lookups are frequent.
 
-### 4. UPI Payments: Adapter over the Third-Party SDK *(Planned)*
+### 4. Implemented Flow: Token Issuance and Billing
 
-To keep external vendor quirks (different method names, amounts in paise, `"00"` response codes) isolated from core billing logic, I place an adapter behind my internal `PaymentGateway` interface:
-
-```mermaid
-classDiagram
-    class PaymentService
-    class PaymentGateway {
-        <<interface>>
-        +pay(...) PaymentStatus
-    }
-    class UpiPaymentGatewayAdapter
-    class ThirdPartyUpiClient
-
-    PaymentService --> PaymentGateway
-    PaymentGateway <|.. UpiPaymentGatewayAdapter
-    UpiPaymentGatewayAdapter --> ThirdPartyUpiClient
-```
-
-### 5. Implemented Entry Flow: Token Issuance
-
-The current code separates concerns across `Client` (driver), `controller`, `dto.request`/`dto.response`, `service`, `repository`, `model`, and `strategy`:
+The code separates concerns across `Client` (driver), `controller`, `dto.request`/`dto.response`, `service`, `repository`, `model`, and `strategy`:
 
 ```mermaid
 flowchart LR
@@ -250,22 +223,33 @@ flowchart LR
     TS --> GR["GateRepository.findById"]
     TS --> SAS["SpotAssignmentStrategy.assignSpot"]
     TS --> SPR["ParkingSpotRepository / VehicleRepository / TokenRepository"]
-    TS --> TR["IssueTicketResponseDTO"]
+    TS --> TDR["IssueTicketResponseDTO"]
+
+    C --> BC["BillController.generateBill(IssueBillRequestDTO)"]
+    BC --> BS["BillService.generateBill"]
+    BS --> TKR["TokenRepository.findByTokenNumber"]
+    BS --> FCS["FeeCalculationStrategy.calculateFee"]
+    BS --> BR["BillRepository / ParkingSpotRepository"]
+    BS --> BDR["IssueBillResponseDTO"]
 ```
 
-* **Validation:** Reject missing vehicle number, vehicle type, or gate name.
-* **Gate checks:** Look up the gate by the ID parsed from `gateName`; require `GateType.ENTRY` and `GateStatus.OPEN`.
-* **Allocation:** `NearestSpotStrategy` picks the first `EMPTY` spot on an `OPEN` floor matching the requested `VehicleType`, then marks it `OCCUPIED`.
-* **Issuance:** Save the `Vehicle`, generate a UUID `tokenNumber` with the current `Date` as `entryTime`, and persist the `Token` snapshot (spot, floor, entry gate, operator).
+* **Token validation:** Reject missing vehicle number, vehicle type, or gate name.
+* **Entry gate checks:** Look up the gate by the ID parsed from `gateName`; require `GateType.ENTRY` and `GateStatus.OPEN`.
+* **Spot allocation:** `NearestSpotStrategy` picks the first `EMPTY` spot on an `OPEN` floor matching the requested `VehicleType`, then marks it `OCCUPIED`.
+* **Token issuance:** Save the `Vehicle`, generate a UUID `tokenNumber` with the current `Date` as `entryTime`, and persist the `Token` snapshot (spot, floor, entry gate, operator).
+* **Bill validation:** Reject missing token number or gate name, require an existing token, require `GateType.EXIT`, and require the exit gate to be `OPEN`.
+* **Single-bill guard:** A per-token lock prevents duplicate bills for the same token.
+* **Fee calculation:** `BillService` passes the token and exit time to the configured `FeeCalculationStrategy` (`HourlyVehicleTypeFeeStrategy` or `FixedVehicleTypeFeeStrategy`).
+* **Bill generation:** Save the `Bill` with a UUID bill number, exit time, amount, exit gate, operator, and `GENERATED` status, then mark the assigned spot `EMPTY`.
 * **In-memory storage:** `InMemoryRepository<T extends BaseEntity>` assigns `id`, `createdAt`, and `updatedAt` automatically via `save()`, and exposes `findById()` / `findAll()`.
 
 ### Key Design Decisions
 * **Shared Audit Base (`BaseEntity`):** All domain entities extend a `BaseEntity` class (`Integer id`, `Date createdAt`, `Date updatedAt`) to avoid repeating primary key and audit metadata across models (omitted from the diagrams above for readability).
-* **Composition (`1` to `1..*`):** `Floor` lifecycle is bound to `ParkingLot`, and `ParkingSpot` lifecycle is bound to `Floor`, with cascading cleanup intended when a parent is removed.
-* **Gate & Operator Tracking:** Each `Gate` holds a single current `operator` (`Operator`, with `employeeName`, `email`) and `shiftStart`/`shiftEnd` timestamps (`Date`) for auditability.
-* **Entry Snapshot (`Token`):** Capturing `vehicle`, `assignedSpot`, `parkingFloor`, `operator`, and `entryGate` on the `Token` when issued simplifies exit lookup and billing; the snapshot is treated as immutable after issuance.
-* **Bill & Split Payments (`0..*`):** Modeling `List<Payment>` on `Bill` allows a bill to exist before payment completes (`0` payments), as well as supporting partial payments, retries after a failed transaction, or combined payment modes (e.g., cash + UPI).
-* **`allowedVehicleTypes` as `List<VehicleType>`:** Using an enum-backed list keeps the current scope simple and type-safe while enforcing strict spot-to-vehicle mapping. If dynamic vehicle categories or per-type pricing metadata are needed later, `VehicleType` can be refactored into a dedicated entity class.
+* **Composition (`1` to `1..*`):** `Floor` lifecycle is bound to `ParkingLot`, and `ParkingSpot` lifecycle is bound to `Floor`.
+* **Gate & Operator Tracking:** Each `Gate` holds a current `operator` (`Operator`, with `employeeName`, `email`) and `shiftStart`/`shiftEnd` timestamps (`Date`) for auditability.
+* **Entry Snapshot (`Token`):** Capturing `vehicle`, `assignedSpot`, `parkingFloor`, `operator`, and `entryGate` on the `Token` when issued simplifies exit lookup and billing.
+* **Bill Snapshot (`Bill`):** Capturing `token`, `exitTime`, `exitGate`, `operator`, `amount`, and `billStatus` on the `Bill` preserves the exit record independently of later spot or gate changes.
+* **Single Bill Per Token:** Billing checks for an existing bill for the token and uses a per-token lock to prevent duplicate bill generation.
 
 ---
 
@@ -273,9 +257,8 @@ flowchart LR
 
 To keep the codebase open for extension and closed for modification (OCP), I isolate volatile behaviors behind interfaces:
 
-* **Strategy (`SpotAssignmentStrategy`):** Decouples *how* a spot is picked from the entry gate workflow via `Optional<ParkingSpot> assignSpot(List<ParkingSpot> spots, VehicleType type)` (`NearestSpotStrategy` implemented; `LeastOccupiedFloorStrategy` planned).
-* **Strategy (`FeeCalculationStrategy`):** Decouples pricing rules from bill generation (`HourlyRateStrategy`, `FlatRateStrategy` — planned).
-* **Adapter (`PaymentGateway` / `UpiPaymentGatewayAdapter`):** Translates vendor-specific SDK contracts (`ThirdPartyUpiClient`) into internal domain types so switching payment providers never leaks into `PaymentService` (planned).
+* **Strategy (`SpotAssignmentStrategy`):** Decouples *how* a spot is picked from the entry gate workflow via `Optional<ParkingSpot> assignSpot(List<ParkingSpot> spots, VehicleType type)`. `NearestSpotStrategy` selects the first available matching spot on an open floor.
+* **Strategy (`FeeCalculationStrategy`):** Decouples pricing rules from bill generation via `double calculateFee(Token token, Date exitTime)`. `HourlyVehicleTypeFeeStrategy` applies a base fare plus vehicle-type hourly pricing, and `FixedVehicleTypeFeeStrategy` applies a fixed vehicle-type fee.
 
 ---
 
@@ -297,7 +280,6 @@ erDiagram
 
     parking_lots {
         bigint id PK
-        string name "planned"
         string parking_lot_status
         string spot_strategy
         string fee_strategy
@@ -369,7 +351,7 @@ erDiagram
 
     bills {
         bigint id PK
-        string bill_number UK "planned"
+        string bill_number UK
         bigint token_id FK,UK
         bigint exit_gate_id FK
         bigint operator_id FK
@@ -380,14 +362,12 @@ erDiagram
 
     payments {
         bigint id PK
-        string payment_id UK "planned"
         bigint bill_id FK
         string reference_number
         datetime payment_time
         string payment_status
         double amount
         string payment_mode
-        string paid_by "planned"
     }
 ```
 
@@ -398,7 +378,7 @@ erDiagram
 * **Foreign Keys on the "Many" Side:** All `1 : M` relationships place the FK on the child table (`floors.parking_lot_id`, `parking_spots.floor_id`, `gates.parking_lot_id`, `payments.bill_id`).
 * **Strategies & Enums as Columns:** Storing statuses, `vehicle_type`, `gate_type`, `spot_strategy`, and `fee_strategy` as string/enum columns keeps the schema lean for a fixed set of values; if dynamic rules or per-type metadata are ever needed, they can be promoted to lookup tables.
 * **Snapshot Denormalization on `tokens`:** Even though `parking_spots` already references `floors`, keeping `floor_id` on `tokens` captures an immutable entry snapshot for fast reads without joining through `parking_spots`.
-* **1:1 `tokens` ↔ `bills`:** Adding a unique constraint on `bills.token_id` guarantees a single parking session cannot be billed twice while allowing parked vehicles (`0` bills) to exist cleanly.
+* **1:1 `tokens` ↔ `bills`:** A unique constraint on `bills.token_id` guarantees a single parking session cannot be billed twice.
 
 ### 3. Situational Extension *(Not Implemented)*: Tracking Full Shift History
 
