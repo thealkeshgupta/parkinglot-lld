@@ -8,6 +8,7 @@ import model.Vehicle;
 import model.enums.GateStatus;
 import model.enums.GateType;
 import model.enums.ParkingSpotStatus;
+import model.enums.VehicleType;
 import repository.GateRepository;
 import repository.ParkingSpotRepository;
 import repository.TokenRepository;
@@ -17,6 +18,8 @@ import strategy.spot.SpotAssignmentStrategy;
 import java.util.Date;
 import java.util.NoSuchElementException;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 public class TokenService {
     private final GateRepository gateRepository;
@@ -24,6 +27,10 @@ public class TokenService {
     private final SpotAssignmentStrategy spotAssignmentStrategy;
     private final VehicleRepository vehicleRepository;
     private final TokenRepository tokenRepository;
+
+    // One lock per vehicle type: a spot belongs to exactly one VehicleType, so
+    // different vehicle types never compete for the same ParkingSpot.
+    private final ConcurrentMap<VehicleType, Object> spotLocksByVehicleType = new ConcurrentHashMap<>();
 
     public TokenService(GateRepository gateRepository, ParkingSpotRepository spotRepository, SpotAssignmentStrategy spotAssignmentStrategy, VehicleRepository vehicleRepository, TokenRepository tokenRepository) {
         this.gateRepository = gateRepository;
@@ -47,13 +54,26 @@ public class TokenService {
             throw new IllegalArgumentException("Gate " + gate.getGateName() + " is " + gate.getGateStatus());
         }
 
-        ParkingSpot spot = spotAssignmentStrategy.assignSpot(
-                spotRepository.findAll(),
-                request.getVehicleType()
-        ).orElseThrow(() -> new NoSuchElementException("No Spots Found for " + request.getVehicleType()));
 
-        spot.setParkingSpotStatus(ParkingSpotStatus.OCCUPIED);
-        spotRepository.save(spot);
+        VehicleType vehicleType = request.getVehicleType();
+        Object spotLock = spotLocksByVehicleType.computeIfAbsent(vehicleType, ignored -> new Object());
+
+        ParkingSpot spot;
+        synchronized (spotLock) {
+            spot = spotAssignmentStrategy.assignSpot(
+                    spotRepository.findAll(),
+                    vehicleType
+            ).orElseThrow(() -> new NoSuchElementException("No Spots Found for " + vehicleType));
+
+            // Defensive guard: keep the invariant even if a strategy is misbehaved.
+            if (spot.getVehicleType() != vehicleType
+                    || spot.getParkingSpotStatus() != ParkingSpotStatus.EMPTY) {
+                throw new NoSuchElementException("No Spots Found for " + vehicleType);
+            }
+
+            spot.setParkingSpotStatus(ParkingSpotStatus.OCCUPIED);
+            spotRepository.save(spot);
+        }
 
         Vehicle vehicle = vehicleRepository.save(new Vehicle(
                 request.getOwnerName(),

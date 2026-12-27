@@ -3,17 +3,19 @@ package repository;
 import model.BaseEntity;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class InMemoryRepository <T extends BaseEntity> {
-    private final Map<Integer, T> items = new LinkedHashMap<>();
-    private int lastId = 0;
+    private final Map<Integer, T> items = new ConcurrentHashMap<>();
+    private final AtomicInteger lastId = new AtomicInteger(0);
 
     public T save(T item) {
         if (item.getId() == null) {
-            item.setId(++lastId);
+            item.setId(lastId.incrementAndGet());
             item.setCreatedAt(new Date());
         } else {
-            lastId = Math.max(lastId, item.getId());
+            lastId.accumulateAndGet(item.getId(), Math::max);
             item.setUpdatedAt(new Date());
         }
 
