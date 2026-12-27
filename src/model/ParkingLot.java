@@ -3,7 +3,7 @@ package model;
 import model.enums.ParkingLotStatus;
 import model.enums.VehicleType;
 import strategy.fee.FeeCalculationStrategy;
-import strategy.slot.SlotAssignmentStrategy;
+import strategy.spot.SpotAssignmentStrategy;
 
 import java.util.List;
 
@@ -13,5 +13,5 @@ public class ParkingLot extends BaseEntity {
     private ParkingLotStatus parkingLotStatus;
     private List<VehicleType> allowedVehicleTypes;
     private FeeCalculationStrategy feeCalculationStrategy;
-    private SlotAssignmentStrategy slotAssignmentStrategy;
+    private SpotAssignmentStrategy spotAssignmentStrategy;
 }

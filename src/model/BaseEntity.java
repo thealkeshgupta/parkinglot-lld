@@ -3,7 +3,7 @@ package model;
 import java.util.Date;
 
 public class BaseEntity {
-    private int id;
+    private Integer id;
     private Date createdAt;
     private Date updatedAt;
 
@@ -26,7 +26,7 @@ public class BaseEntity {
         this.createdAt = createdAt;
     }
 
-    public int getId() {
+    public Integer getId() {
         return id;
     }
 
