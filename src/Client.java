@@ -1,5 +1,8 @@
+import controller.BillController;
 import controller.TokenController;
+import dto.request.IssueBillRequestDTO;
 import dto.request.IssueTicketRequestDTO;
+import dto.response.IssueBillResponseDTO;
 import dto.response.IssueTicketResponseDTO;
 import model.Floor;
 import model.Gate;
@@ -7,7 +10,10 @@ import model.Operator;
 import model.ParkingSpot;
 import model.enums.*;
 import repository.*;
+import service.BillService;
 import service.TokenService;
+import strategy.fee.FeeCalculationStrategy;
+import strategy.fee.HourlyVehicleTypeFeeStrategy;
 import strategy.spot.NearestSpotStrategy;
 import strategy.spot.SpotAssignmentStrategy;
 
@@ -21,8 +27,10 @@ public class Client {
         ParkingSpotRepository parkingSpotRepository = new ParkingSpotRepository();
         TokenRepository tokenRepository = new TokenRepository();
         FloorRepository floorRepository = new FloorRepository();
+        BillRepository billRepository = new BillRepository();
 
         SpotAssignmentStrategy spotAssignmentStrategy = new NearestSpotStrategy();
+        FeeCalculationStrategy feeCalculationStrategy = new HourlyVehicleTypeFeeStrategy();
 
         TokenService tokenService = new TokenService(
                 gateRepository,
@@ -32,15 +40,37 @@ public class Client {
                 tokenRepository
         );
 
-        TokenController tokenController = new TokenController(tokenService);
+        BillService billService = new BillService(
+                gateRepository,
+                tokenRepository,
+                billRepository,
+                parkingSpotRepository,
+                feeCalculationStrategy
+        );
 
-        // Created a gate
-        Gate gate = new Gate(
+        TokenController tokenController = new TokenController(tokenService);
+        BillController billController = new BillController(billService);
+
+        // Created an entry gate
+        Gate entryGate = new Gate(
                 "1",
                 GateType.ENTRY,
                 new Operator(
                         "Alice",
                         "alice@email.com",
+                        new Date(),
+                        new Date()
+                ),
+                GateStatus.OPEN
+        );
+
+        // Created an exit gate
+        Gate exitGate = new Gate(
+                "2",
+                GateType.EXIT,
+                new Operator(
+                        "John",
+                        "john@email.com",
                         new Date(),
                         new Date()
                 ),
@@ -60,7 +90,7 @@ public class Client {
         ParkingSpot spot5 = new ParkingSpot("C1", VehicleType.THREE_WHEELER, ParkingSpotStatus.EMPTY, floor);
 
         // Added spots to the floor
-        floor.setParkingSpots( List.of(spot1, spot2, spot3, spot4, spot5) );
+        floor.setParkingSpots(List.of(spot1, spot2, spot3, spot4, spot5));
 
         parkingSpotRepository.save(spot1);
         parkingSpotRepository.save(spot2);
@@ -70,25 +100,37 @@ public class Client {
 
         floorRepository.save(floor);
 
-        gate = gateRepository.save(gate);
+        entryGate = gateRepository.save(entryGate);
+        exitGate = gateRepository.save(exitGate);
 
         IssueTicketRequestDTO request1 = new IssueTicketRequestDTO(
                 "Bob",
                 "ABC12DE3456",
                 VehicleType.FOUR_WHEELER,
-                "1"
+                String.valueOf(entryGate.getId())
         );
 
         IssueTicketRequestDTO request2 = new IssueTicketRequestDTO(
                 "Clark",
                 "ABC12DE7890",
                 VehicleType.FOUR_WHEELER,
-                "1"
+                String.valueOf(entryGate.getId())
         );
 
         IssueTicketResponseDTO response1 = tokenController.issueToken(request1);
         IssueTicketResponseDTO response2 = tokenController.issueToken(request2);
         System.out.println("Ticket Generated: " + response1);
         System.out.println("Ticket Generated: " + response2);
+
+        IssueBillRequestDTO billRequest1 = new IssueBillRequestDTO(
+                response1.getTokenNumber(),
+                String.valueOf(exitGate.getId())
+        );
+
+        IssueBillResponseDTO billResponse1 = billController.generateBill(billRequest1);
+        System.out.println("Bill Generated: " + billResponse1);
+
+        // Spot should be free after bill generation (Option 1)
+        System.out.println("Spot A1 status after billing: " + spot1.getParkingSpotStatus());
     }
 }

@@ -54,7 +54,6 @@ public class TokenService {
             throw new IllegalArgumentException("Gate " + gate.getGateName() + " is " + gate.getGateStatus());
         }
 
-
         VehicleType vehicleType = request.getVehicleType();
         Object spotLock = spotLocksByVehicleType.computeIfAbsent(vehicleType, ignored -> new Object());
 
